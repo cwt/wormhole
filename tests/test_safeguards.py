@@ -31,6 +31,13 @@ class TestSafeguards:
         # Add back the default allowlist
         ALLOW_LIST_SET.update(DEFAULT_ALLOWLIST)
 
+    def teardown_method(self):
+        """Teardown method to reset sets after each test."""
+        AD_BLOCK_SET.clear()
+        BLOCK_LIST_SET.clear()
+        ALLOW_LIST_SET.clear()
+        ALLOW_LIST_SET.update(DEFAULT_ALLOWLIST)
+
     def test_is_private_ip_private_ipv4(self):
         """Test is_private_ip with private IPv4 addresses."""
         assert is_private_ip("192.168.1.1") is True

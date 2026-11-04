@@ -22,6 +22,8 @@ from wormhole.tor import (
     CLEARNET_CONNECT_TIMEOUT,
     DEFAULT_BOOTSTRAP_TIMEOUT,
     ONION_CONNECT_TIMEOUT,
+    SNOWFLAKE_BOOTSTRAP_TIMEOUT,
+    SNOWFLAKE_BROKER_URL,
     SNOWFLAKE_DEFAULT_BRIDGE,
     RungDefinition,
     TorBlockedError,
@@ -258,6 +260,21 @@ class TestRungPlanning:
         assert rungs[0].name == "obfs4"
         assert rungs[0].bridges == ("obfs4 192.0.2.1:443 ABCD",)
 
+    def test_plan_rungs_explicit_snowflake_bridge(self, tmp_path):
+        pt_binary = tmp_path / "snowflake-client"
+        with patch("wormhole.tor.find_pt_binary", return_value=pt_binary):
+            rungs = plan_rungs(
+                tor_binary=tmp_path / "tor",
+                bridges=("snowflake 192.0.2.4:1 ABCD",),
+                no_bridges=False,
+                snowflake=False,
+                pt_dir=None,
+                timeout=DEFAULT_BOOTSTRAP_TIMEOUT,
+            )
+        assert len(rungs) == 1
+        assert rungs[0].name == "snowflake"
+        assert rungs[0].timeout == SNOWFLAKE_BOOTSTRAP_TIMEOUT
+
     def test_plan_rungs_skips_missing_transports(self, tmp_path):
         with patch("wormhole.tor.find_pt_binary", return_value=None):
             rungs = plan_rungs(
@@ -409,7 +426,9 @@ class TestConfigBuilding:
         )
         plugin = config["ClientTransportPlugin"][0]
         assert plugin.startswith("snowflake exec ")
-        assert "snowflake-broker.torproject.net" in plugin
+        assert SNOWFLAKE_BROKER_URL in plugin
+        assert "app.datapacket.com" in plugin
+        assert "-ice " in plugin
 
     def test_build_bridge_config_requires_bridges(self, tmp_path):
         rung = RungDefinition(

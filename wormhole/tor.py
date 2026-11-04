@@ -44,10 +44,22 @@ MOAT_BASE_URL: str = "https://bridges.torproject.org/moat"
 MOAT_BUILTIN_PATH: str = "/circumvention/builtin"
 
 # Snowflake uses the well-known default bridge and broker configuration.
-SNOWFLAKE_BROKER_URL: str = "https://snowflake-broker.torproject.net/"
-SNOWFLAKE_FRONT: str = "cdn.sstatic.net"
+SNOWFLAKE_BROKER_URL: str = "https://1098762253.rsc.cdn77.org/"
+SNOWFLAKE_FRONT: str = "app.datapacket.com"
+SNOWFLAKE_FRONTS: str = "app.datapacket.com,www.datapacket.com"
+SNOWFLAKE_ICE_SERVERS: str = (
+    "stun:stun.epygi.com:3478,stun:stun.uls.co.za:3478,"
+    "stun:stun.voipgate.com:3478,stun:stun.mixvoip.com:3478,"
+    "stun:stun.telnyx.com:3478,stun:stun.hot-chilli.net:3478,"
+    "stun:stun.fitauto.ru:3478,stun:stun.m-online.net:3478"
+)
 SNOWFLAKE_DEFAULT_BRIDGE: str = (
-    "snowflake 192.0.2.4:1 2B280B23E1107BB62ABFC40DDCC8824814F80A72"
+    "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 "
+    "fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 "
+    f"url={SNOWFLAKE_BROKER_URL} "
+    f"fronts={SNOWFLAKE_FRONTS} "
+    f"ice={SNOWFLAKE_ICE_SERVERS} "
+    "utls-imitate=hellorandomizedalpn"
 )
 
 PT_BINARY_NAMES: dict[str, tuple[str, ...]] = {
@@ -349,12 +361,15 @@ def plan_rungs(
                 f"bridge transport '{transport}' requires one of: {names}; "
                 "install the pluggable transport or remove the bridge"
             )
+        bridge_timeout = timeout
+        if transport == "snowflake" and timeout == DEFAULT_BOOTSTRAP_TIMEOUT:
+            bridge_timeout = SNOWFLAKE_BOOTSTRAP_TIMEOUT
         return [
             RungDefinition(
                 transport,
                 transport,
                 True,
-                timeout,
+                bridge_timeout,
                 tuple(bridges),
                 plugin,
             )
@@ -413,7 +428,8 @@ def _client_transport_plugin(rung: RungDefinition) -> str | None:
     if rung.transport == "snowflake":
         return (
             f"snowflake exec {rung.pt_binary} "
-            f"-url {SNOWFLAKE_BROKER_URL} -front {SNOWFLAKE_FRONT}"
+            f"-url {SNOWFLAKE_BROKER_URL} -fronts {SNOWFLAKE_FRONTS} "
+            f"-ice {SNOWFLAKE_ICE_SERVERS}"
         )
     return f"{rung.transport} exec {rung.pt_binary}"
 
