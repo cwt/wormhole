@@ -1,6 +1,9 @@
 # Wormhole
 
+[![License](https://img.shields.io/pypi/l/wormhole-proxy)](LICENSE)
+[![Python Compatibility](https://img.shields.io/pypi/pyversions/wormhole-proxy)](#dependency)
 [![PyPI Version](https://img.shields.io/pypi/v/wormhole-proxy.svg)](https://pypi.org/project/wormhole-proxy/)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/cwt/wormhole)<!-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/cwt/wormhole) -->
 [![Quay.io Build Status](https://quay.io/repository/cwt/wormhole/status "Quay.io Build Status")](https://quay.io/repository/cwt/wormhole)
 
 > 📖 **Complete Documentation**: See the [Wormhole OKF Documentation Portal](docs/index.md) for user guides, system architecture, security specifications, and development logs.
