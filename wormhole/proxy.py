@@ -580,7 +580,10 @@ def main() -> int:
     tor_group.add_argument(
         "--tor-snowflake",
         action="store_true",
-        help="Enable the snowflake bridge rung (slow to bootstrap).",
+        help=(
+            "Enable the snowflake bridge and try it first "
+            "(slow to bootstrap)."
+        ),
     )
     tor_group.add_argument(
         "--tor-isolate-dest",

@@ -375,18 +375,7 @@ def plan_rungs(
             )
         ]
 
-    rungs = [RungDefinition("direct", None, False, timeout)]
-
-    obfs4_binary = find_pt_binary("obfs4", tor_binary, pt_dir)
-    if obfs4_binary is not None:
-        rungs.append(
-            RungDefinition("obfs4", "obfs4", True, timeout, (), obfs4_binary)
-        )
-    else:
-        logger.info(
-            "obfs4 bridges unavailable: install lyrebird (or obfs4proxy) "
-            "to enable that rung."
-        )
+    rungs: list[RungDefinition] = []
 
     if snowflake:
         snowflake_binary = find_pt_binary("snowflake", tor_binary, pt_dir)
@@ -409,6 +398,19 @@ def plan_rungs(
                     snowflake_binary,
                 )
             )
+
+    rungs.append(RungDefinition("direct", None, False, timeout))
+
+    obfs4_binary = find_pt_binary("obfs4", tor_binary, pt_dir)
+    if obfs4_binary is not None:
+        rungs.append(
+            RungDefinition("obfs4", "obfs4", True, timeout, (), obfs4_binary)
+        )
+    else:
+        logger.info(
+            "obfs4 bridges unavailable: install lyrebird (or obfs4proxy) "
+            "to enable that rung."
+        )
 
     webtunnel_binary = find_pt_binary("webtunnel", tor_binary, pt_dir)
     if webtunnel_binary is not None:

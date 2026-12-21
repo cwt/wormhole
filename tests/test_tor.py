@@ -301,14 +301,49 @@ class TestRungPlanning:
                 timeout=DEFAULT_BOOTSTRAP_TIMEOUT,
             )
         assert [rung.name for rung in rungs] == [
+            "snowflake",
             "direct",
             "obfs4",
-            "snowflake",
             "webtunnel",
         ]
-        snowflake_rung = rungs[2]
+        snowflake_rung = rungs[0]
         assert snowflake_rung.bridges == (SNOWFLAKE_DEFAULT_BRIDGE,)
         assert snowflake_rung.timeout == 120
+
+    def test_plan_rungs_without_snowflake(self, tmp_path):
+        def fake_find_pt(transport, tor_binary, pt_dir=None):
+            return tmp_path / "pt-binary"
+
+        with patch("wormhole.tor.find_pt_binary", new=fake_find_pt):
+            rungs = plan_rungs(
+                tor_binary=tmp_path / "tor",
+                bridges=(),
+                no_bridges=False,
+                snowflake=False,
+                pt_dir=None,
+                timeout=DEFAULT_BOOTSTRAP_TIMEOUT,
+            )
+        assert [rung.name for rung in rungs] == [
+            "direct",
+            "obfs4",
+            "webtunnel",
+        ]
+
+    def test_plan_rungs_snowflake_custom_timeout(self, tmp_path):
+        def fake_find_pt(transport, tor_binary, pt_dir=None):
+            return tmp_path / "pt-binary"
+
+        with patch("wormhole.tor.find_pt_binary", new=fake_find_pt):
+            rungs = plan_rungs(
+                tor_binary=tmp_path / "tor",
+                bridges=(),
+                no_bridges=False,
+                snowflake=True,
+                pt_dir=None,
+                timeout=30,
+            )
+        assert rungs[0].name == "snowflake"
+        assert rungs[0].timeout == 30
 
     def test_plan_rungs_snowflake_flag_without_binary(self, tmp_path):
         def fake_find_pt(transport, tor_binary, pt_dir=None):

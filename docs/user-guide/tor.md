@@ -2,7 +2,7 @@
 type: user_guide
 title: Tor Support
 description: Running Wormhole through a private local tor daemon, the bridge bootstrap ladder, onion services, and operational limits.
-timestamp: "2026-09-22T09:35:00Z"
+timestamp: "2026-12-21T06:15:00Z"
 ---
 
 # Tor Support
@@ -66,7 +66,7 @@ curl -x http://127.0.0.1:8800 https://check.torproject.org/api/ip
 | `--tor-data-dir PATH` | Persistent state root (`<dir>/<rung>` per attempt) | platform data dir |
 | `--tor-pt-dir PATH` | Directory containing pluggable transport binaries | auto-discovered |
 | `--tor-no-bridges` | Only try a direct connection (skip the ladder) | off |
-| `--tor-snowflake` | Enable the snowflake rung (slow to bootstrap) | off |
+| `--tor-snowflake` | Enable the snowflake rung and try it first (slow to bootstrap) | off |
 | `--tor-isolate-dest` | Isolate streams per destination address | off |
 
 ## Bootstrap Ladder
@@ -77,8 +77,10 @@ If the direct connection fails, Wormhole climbs a bounded ladder of attempts:
 |---|---|---|
 | 1 | direct | — |
 | 2 | obfs4 | `lyrebird` (renamed `obfs4proxy`) |
-| 3 | snowflake | `snowflake-client` (enabled with `--tor-snowflake`) |
-| 4 | webtunnel | `webtunnel-client` |
+| 3 | webtunnel | `webtunnel-client` |
+
+When `--tor-snowflake` is passed (and `snowflake-client` is installed),
+`snowflake` is tried first before `direct`, `obfs4`, and `webtunnel`.
 
 Rungs whose transport binaries are missing are skipped with a warning. The
 whole bridge pool is handed to tor, which selects and pins a guard and fails

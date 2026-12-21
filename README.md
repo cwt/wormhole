@@ -155,8 +155,9 @@ $ wormhole --tor
 
 The **tor** daemon itself must be installed with your system package manager. On
 censored networks, Wormhole tries a direct connection first, then **obfs4** and
-**webtunnel** when their transport binaries are available, and **snowflake**
-only when `--tor-snowflake` is given (snowflake is slower to bootstrap).
+**webtunnel** when their transport binaries are available. Passing
+`--tor-snowflake` enables **snowflake** and tries it first before the other
+rungs (snowflake is slower to bootstrap).
 
 **Fedora 44** (installs the `snowflake` and `webtunnel` transports):
 
@@ -261,7 +262,8 @@ Tor Options:
   --tor-pt-dir PATH     Directory containing pluggable transport binaries.
   --tor-no-bridges      Only try a direct Tor connection (skip the bridge
                         ladder).
-  --tor-snowflake       Enable the snowflake bridge rung (slow to bootstrap).
+  --tor-snowflake       Enable the snowflake bridge and try it first (slow to
+                        bootstrap).
   --tor-isolate-dest    Isolate streams per destination address.
 ```
 
