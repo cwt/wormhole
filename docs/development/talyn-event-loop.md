@@ -2,7 +2,7 @@
 type: architecture_guideline
 title: Experimental Talyn Event Loop Integration
 description: Operational guide and architecture details for testing the experimental Talyn asyncio event loop in Wormhole.
-timestamp: "2026-08-13T11:06:54Z"
+timestamp: "2026-12-22T04:02:00Z"
 ---
 
 # Experimental Talyn Event Loop Integration
@@ -23,7 +23,7 @@ Talyn selection is automatically gated in [`wormhole/proxy.py`](../../wormhole/p
 |---|---|
 | **Operating System** | `Linux` (`sys.platform == 'linux'`) |
 | **CPU Architecture** | `x86_64` (amd64), `aarch64` (arm64), `riscv64` (RISC-V 64) |
-| **CPython Version** | CPython `3.13` or `3.14` |
+| **CPython Version** | CPython `3.13`, `3.14`, or `3.15` |
 
 On any other platform, architecture, or Python version, Wormhole skips Talyn and uses `uvloop` (on Linux/macOS) or `winloop` (on Windows).
 
@@ -56,7 +56,7 @@ To prevent application crashes if Talyn fails during initialization or runtime s
 ```mermaid
 graph TD
     Start[Server Startup] --> Check[select_event_loop]
-    Check -->|Linux + 3.13/3.14 + amd64/aarch64/riscv64| ImportTalyn{Try import talyn}
+    Check -->|Linux + 3.13/3.14/3.15 + amd64/aarch64/riscv64| ImportTalyn{Try import talyn}
     Check -->|Other OS / Arch / Python| TryUvloop{Try import uvloop / winloop}
 
     ImportTalyn -->|Success| TestRun{Execute _run_async}
@@ -89,4 +89,4 @@ and seamlessly falls back to standard `asyncio` without aborting proxy startup.
 | **Install Option** | `--extras performance` (Default) | `--extras talyn` (Opt-in) |
 | **Platforms** | Linux, macOS, FreeBSD | Linux only |
 | **Architectures** | All supported by libuv | `x86_64`, `aarch64`, `riscv64` |
-| **Python Targets** | Python 3.11+ | CPython 3.13, 3.14 |
+| **Python Targets** | Python 3.11+ | CPython 3.13, 3.14, 3.15 |

@@ -2,12 +2,20 @@
 type: log
 title: Wormhole Development Log
 description: Chronological log of development milestones, code audits, and architectural updates.
-timestamp: "2026-09-22T09:50:00Z"
+timestamp: "2026-12-22T04:02:00Z"
 ---
 
 # Wormhole Development Log
 
 [⬅️ Back to Development Index](index.md)
+
+### 2026-12-22 — v3.7.0: Async Tor Launcher, Python 3.15 Support & Packaging Fixes
+- **Async Tor Process Launcher (`stem` removed)**: Replaced blocking `stem.process.launch_tor_with_config` with native `asyncio.create_subprocess_exec` (`start_new_session=True` on POSIX, process-group termination, post-bootstrap stdout drain task, `BOOTSTRAP_ABORT_TIMEOUT`) so Ctrl-C (`SIGINT`) and `SIGTERM` abort Tor initialization immediately across `talyn`, `uvloop`, and `asyncio` with zero orphan processes; dropped the unused `stem` dependency from `[tor]`. Startup `SIGTERM` handling uses `signal.signal()` rather than `loop.add_signal_handler()` so `tor` does not inherit a blocked `SIGTERM` mask under `signalfd`-based loops such as Talyn.
+- **Snowflake & Tor UX**: Try Snowflake first when `--tor-snowflake` is specified; updated Snowflake endpoints to CDN77.
+- **Shutdown & Monitoring Reliability**: Force-disconnect active client connections on shutdown so lingering HTTPS tunnels do not stall exit; clarified local-only IPv6 status in `network_monitor.py`.
+- **Python 3.15 Support**: Added Python 3.15 classifier and enabled `talyn` selection on CPython `3.13`/`3.14`/`3.15`.
+- **Packaging & Dependencies**: Moved PEP 508 platform markers and version constraints directly into `[project.optional-dependencies]` so `pip install .[performance]` never installs `winloop` on Linux or `uvloop` on Windows; upgraded `loguru` (`^0.8` / `0.8.0`) and refreshed dev/lockfile dependencies (`mypy 2.5.0`, `pytest 9.2.0`, `pytest-asyncio 1.5.0`, `pytest-xdist 3.9.0`, `black 26.12.0`, etc.).
+- **Typing & Tests**: Enabled `--check-untyped-defs` in `scripts/type-check.sh`, fixed typing errors across `wormhole/tor.py` and tests, fixed test isolation for global Tor/DNS/connection/blocklist state, configured `asyncio_default_fixture_loop_scope = "function"`, and verified 295 passing tests / 85.69% coverage.
 
 ### 2026-09-22 — v3.6.0: Optional Tor Support, Relay Throughput & Documentation
 - **Tor Support (`--tor`)**: New `wormhole/tor.py` spawns a private tor daemon on random loopback ports with a `0700` per-rung data directory and `__OwningControllerProcess` lifetime; bootstrap ladder (direct → obfs4/lyrebird → opt-in snowflake → webtunnel), BridgeDB Moat bridge fetch with bounded retries, failure classification, and exit codes `2` (missing tor/deps) / `3` (all attempts failed).

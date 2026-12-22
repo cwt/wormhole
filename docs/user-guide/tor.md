@@ -2,7 +2,7 @@
 type: user_guide
 title: Tor Support
 description: Running Wormhole through a private local tor daemon, the bridge bootstrap ladder, onion services, and operational limits.
-timestamp: "2026-12-21T06:15:00Z"
+timestamp: "2026-12-22T04:02:00Z"
 ---
 
 # Tor Support
@@ -16,7 +16,7 @@ directory, instead of trusting whatever may already be listening on
 
 ## Requirements
 
-1. Optional Python dependencies:
+1. Optional Python dependency (`python-socks`):
 
 ```bash
 pip install 'wormhole-proxy[tor]'
@@ -118,6 +118,9 @@ the daemon runs with `SocksTimeout 240`.
 - The daemon is owned by Wormhole (`__OwningControllerProcess`) and stops when
   the proxy exits, including after `kill -9`; it also survives `--auto-ipv6`
   server restarts within the same process.
+- Pressing `Ctrl-C` (`SIGINT`) or sending `SIGTERM` during Tor initialization
+  immediately cancels bootstrap and terminates the `tor` process group
+  (including pluggable transport children).
 
 ## Failure Reporting
 

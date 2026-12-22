@@ -719,7 +719,7 @@ class TestEventLoopSelection:
             if state is True:
                 sys.modules[name] = types.ModuleType(name)
             elif state is False:
-                sys.modules[name] = None
+                sys.modules[name] = None  # type: ignore[assignment]
         try:
             with (
                 patch.object(sys, "platform", platform_name),
@@ -735,9 +735,17 @@ class TestEventLoopSelection:
                     sys.modules.pop(name, None)
 
     def test_linux_x86_64_py314_selects_talyn(self):
-        """Linux x86_64 + CPython 3.13/3.14 -> Talyn is selected."""
+        """Linux x86_64 + CPython 3.13/3.14/3.15 -> Talyn is selected."""
         with self._patched_selection(
             "linux", "x86_64", (3, 14, 0, "final", 0), talyn=True
+        ) as uv:
+            assert uv is not None
+            assert uv.__name__ == "talyn"
+
+    def test_linux_x86_64_py315_selects_talyn(self):
+        """Linux x86_64 + CPython 3.13/3.14/3.15 -> Talyn is selected."""
+        with self._patched_selection(
+            "linux", "x86_64", (3, 15, 0, "final", 0), talyn=True
         ) as uv:
             assert uv is not None
             assert uv.__name__ == "talyn"
@@ -751,7 +759,7 @@ class TestEventLoopSelection:
             assert uv.__name__ == "uvloop"
 
     def test_linux_riscv64_py314_selects_talyn(self):
-        """Linux riscv64 + CPython 3.13/3.14 -> Talyn is selected."""
+        """Linux riscv64 + CPython 3.13/3.14/3.15 -> Talyn is selected."""
         with self._patched_selection(
             "linux", "riscv64", (3, 14, 0, "final", 0), talyn=True
         ) as uv:
@@ -767,7 +775,7 @@ class TestEventLoopSelection:
             assert uv.__name__ == "uvloop"
 
     def test_linux_wrong_python_version_skips_talyn(self):
-        """Linux on CPython < 3.13 or > 3.14 skips Talyn and uses uvloop."""
+        """Linux on CPython < 3.13 or > 3.15 skips Talyn and uses uvloop."""
         with self._patched_selection(
             "linux", "x86_64", (3, 12, 0, "final", 0), uvloop=True
         ) as uv:

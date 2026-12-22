@@ -2,7 +2,7 @@
 type: user_guide
 title: Getting Started with Wormhole
 description: Quickstart guide for installing, running, and configuring the Wormhole proxy.
-timestamp: "2026-08-13T11:00:00Z"
+timestamp: "2026-12-22T04:02:00Z"
 ---
 
 # Getting Started with Wormhole
@@ -18,10 +18,22 @@ Wormhole is an asynchronous HTTP/HTTPS proxy designed for high throughput, low m
 
 ## Installation
 
-Clone the repository and install dependencies using Poetry:
+Install from PyPI:
 
 ```bash
-git clone https://github.com/example/wormhole.git
+pip install wormhole-proxy
+```
+
+To include the platform-appropriate fast event loop (`uvloop` on Linux/macOS, `winloop` on Windows):
+
+```bash
+pip install 'wormhole-proxy[performance]'
+```
+
+Or clone the repository and install dependencies using Poetry:
+
+```bash
+git clone https://github.com/cwt/wormhole.git
 cd wormhole
 poetry install
 ```
@@ -49,7 +61,7 @@ poetry run python -m wormhole
 ## High-Performance Event Loops
 
 Wormhole automatically detects and utilizes accelerated event loops when available:
-- **Linux (Python 3.13+)**: Automatically prefers [Talyn](https://github.com/cwt/talyn) (experimental) or `uvloop`.
+- **Linux (`x86_64`/`aarch64`/`riscv64`, CPython 3.13–3.15)**: Automatically prefers [Talyn](https://github.com/cwt/talyn) (experimental) or `uvloop`.
 - **Linux / macOS**: Uses `uvloop` if installed.
 - **Windows**: Uses `winloop` if installed.
 - **Fallback**: Standard `asyncio` loop.

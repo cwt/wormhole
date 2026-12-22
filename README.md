@@ -30,7 +30,7 @@
   - **IPv6 Prioritization:** Prefers IPv6 connections when available for faster and more modern networking.
   - **Automatic IPv6 Detection:** Automatically detects when IPv6 becomes available and can restart the server to enable dual-stack support.
   - **Security:** Includes safeguards to prevent proxying to private and reserved IP addresses, mitigating the risk of SSRF (Server-Side Request Forgery) attacks.
-  - **High Performance:** Built with `asyncio` and can leverage `uvloop` or `winloop` for even better performance. The number of concurrent connections is dynamically adjusted based on system limits.
+  - **High Performance:** Built with `asyncio` and can leverage `uvloop`, `winloop`, or experimental `talyn` for even better performance. The number of concurrent connections is dynamically adjusted based on system limits.
   - **Tor Support (optional):** Routes all outbound traffic through a private, locally spawned **tor** daemon (never an unknown listener on `9050`/`9150`), with a bridge bootstrap ladder (obfs4, snowflake, webtunnel) for censored networks.
 
 -----
@@ -45,7 +45,8 @@
   - pywin32 (required for Windows)
   - [uvloop](https://github.com/MagicStack/uvloop) (optional for Linux and macOS)
   - [winloop](https://github.com/Vizonex/Winloop) (optional for Windows)
-  - [python-socks](https://github.com/romis2012/python-socks) and [stem](https://stem.torproject.org/) (optional, for `--tor`)
+  - [talyn](https://github.com/cwt/talyn) (optional, experimental for Linux Python 3.13–3.15)
+  - [python-socks](https://github.com/romis2012/python-socks) (optional, for `--tor`)
   - A system **tor** binary and pluggable transports (optional, for `--tor`)
 
 -----
@@ -58,6 +59,12 @@ Please install the **stable version** using `pip` command:
 
 ```shell
 $ pip install wormhole-proxy
+```
+
+To install with the platform-appropriate fast event loop (`uvloop` on Linux/macOS, `winloop` on Windows):
+
+```shell
+$ pip install 'wormhole-proxy[performance]'
 ```
 
 ### Development Snapshot
@@ -149,7 +156,7 @@ Wormhole includes built-in tools to securely manage users. These commands will p
 Wormhole can route all outbound traffic through a private, locally spawned **tor** daemon:
 
 ```shell
-$ pip install 'wormhole-proxy[tor]'   # once, for python-socks and stem
+$ pip install 'wormhole-proxy[tor]'   # once, for python-socks
 $ wormhole --tor
 ```
 
@@ -205,7 +212,7 @@ usage: wormhole [-h] [-H HOST] [-p PORT] [--allow-private] [--auto-ipv6]
                 [--tor-data-dir PATH] [--tor-pt-dir PATH] [--tor-no-bridges]
                 [--tor-snowflake] [--tor-isolate-dest]
 
-Wormhole (3.6.0): Asynchronous I/O HTTP/S Proxy
+Wormhole (3.7.0): Asynchronous I/O HTTP/S Proxy
 
 options:
   -h, --help            show this help message and exit
@@ -278,7 +285,7 @@ Official images are available at [quay.io/cwt/wormhole](https://quay.io/reposito
 Pull the desired version tag from Quay.io.
 
 ```shell
-# Replace <tag> with a specific version, e.g., v3.6.0
+# Replace <tag> with a specific version, e.g., v3.7.0
 podman pull quay.io/cwt/wormhole:<tag>
 ```
 

@@ -4,12 +4,13 @@ Unit tests for the tor module.
 """
 
 import asyncio
+import os
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -35,6 +36,7 @@ from wormhole.tor import (
     _check_tor_dependencies,
     _client_transport_plugin,
     _flatten_strings,
+    _format_torrc,
     _launch_tor_process,
     _socks_connect,
     allocate_loopback_ports,
@@ -683,22 +685,59 @@ class TestManager:
         manager = TorManager()
         await manager.stop()
 
-    def test_terminate_process_already_exited(self):
-        process = MagicMock()
-        process.poll.return_value = 0
-        TorManager._terminate_process(process)
-        process.terminate.assert_not_called()
+    async def test_start_propagates_cancelled_error(self, monkeypatch):
+        self.patch_environment(monkeypatch)
+        connectivity_called = False
 
-    def test_terminate_process_escalates_to_kill(self):
+        async def fake_run_rung(self, rung):
+            raise asyncio.CancelledError()
+
+        async def fake_has_connectivity(self, timeout=5.0):
+            nonlocal connectivity_called
+            connectivity_called = True
+            return True
+
+        monkeypatch.setattr(TorManager, "_run_rung", fake_run_rung)
+        monkeypatch.setattr(
+            TorManager, "has_connectivity", fake_has_connectivity
+        )
+        manager = self.make_manager()
+        with pytest.raises(asyncio.CancelledError):
+            await manager.start()
+        assert connectivity_called is False
+
+    async def test_terminate_process_already_exited(self, monkeypatch):
         process = MagicMock()
-        process.poll.return_value = None
-        process.wait.side_effect = [
-            subprocess.TimeoutExpired("tor", 10),
-            None,
-        ]
-        TorManager._terminate_process(process)
-        process.terminate.assert_called_once()
-        process.kill.assert_called_once()
+        process.returncode = 0
+        terminate_mock = MagicMock(return_value=True)
+        monkeypatch.setattr("wormhole.tor._send_terminate", terminate_mock)
+        await TorManager._terminate_process(process)
+        terminate_mock.assert_not_called()
+
+    async def test_terminate_process_escalates_to_kill(self, monkeypatch):
+        process = MagicMock()
+        process.returncode = None
+        process.wait = AsyncMock(side_effect=[TimeoutError("timeout"), None])
+        terminate_mock = MagicMock(return_value=True)
+        kill_mock = MagicMock(return_value=True)
+        monkeypatch.setattr("wormhole.tor._send_terminate", terminate_mock)
+        monkeypatch.setattr("wormhole.tor._send_kill", kill_mock)
+        await TorManager._terminate_process(process, timeout=0.05)
+        terminate_mock.assert_called_once_with(process)
+        kill_mock.assert_called_once_with(process)
+
+    async def test_terminate_process_kills_on_interrupt(self, monkeypatch):
+        process = MagicMock()
+        process.returncode = None
+        process.wait = AsyncMock(side_effect=KeyboardInterrupt())
+        terminate_mock = MagicMock(return_value=True)
+        kill_mock = MagicMock(return_value=True)
+        monkeypatch.setattr("wormhole.tor._send_terminate", terminate_mock)
+        monkeypatch.setattr("wormhole.tor._send_kill", kill_mock)
+        with pytest.raises(KeyboardInterrupt):
+            await TorManager._terminate_process(process, timeout=1.0)
+        terminate_mock.assert_called_once_with(process)
+        kill_mock.assert_called_once_with(process)
 
 
 class FakeClientTimeout:
@@ -763,13 +802,58 @@ def make_fake_aiohttp() -> SimpleNamespace:
     )
 
 
-def patch_fake_stem(monkeypatch, launch) -> SimpleNamespace:
-    """Install a fake stem.process module for import-time patching."""
-    stem_process = SimpleNamespace(launch_tor_with_config=launch)
-    stem_parent = SimpleNamespace(process=stem_process)
-    monkeypatch.setitem(sys.modules, "stem", stem_parent)
-    monkeypatch.setitem(sys.modules, "stem.process", stem_process)
-    return stem_process
+class FakeStdin:
+    """Stand-in for asyncio subprocess stdin."""
+
+    def __init__(self) -> None:
+        self.buffer = bytearray()
+        self.closed = False
+
+    def write(self, data: bytes) -> None:
+        self.buffer.extend(data)
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeStdout:
+    """Stand-in for asyncio subprocess stdout."""
+
+    def __init__(self, lines: list[str], *, wait_forever: bool = False) -> None:
+        self._lines = list(lines)
+        self._wait_forever = wait_forever
+
+    async def readline(self) -> bytes:
+        if self._lines:
+            return (self._lines.pop(0) + "\n").encode("utf-8")
+        if self._wait_forever:
+            await asyncio.sleep(3600)
+        return b""
+
+
+class FakeAsyncProcess:
+    """Stand-in for asyncio.subprocess.Process."""
+
+    def __init__(
+        self,
+        lines: list[str],
+        *,
+        pid: int = 4242,
+        returncode: int | None = None,
+        wait_forever: bool = False,
+    ) -> None:
+        self.pid = pid
+        self.returncode = returncode
+        self.stdin = FakeStdin()
+        self.stdout = FakeStdout(lines, wait_forever=wait_forever)
+
+    async def wait(self) -> int:
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
 
 
 class TestTorInternals:
@@ -837,9 +921,6 @@ class TestDependencyChecks:
     """Tests for the optional dependency guard."""
 
     def test_check_dependencies_success(self, monkeypatch):
-        def fake_launch(**kwargs):
-            return None
-
         monkeypatch.setitem(sys.modules, "python_socks", SimpleNamespace())
         monkeypatch.setitem(
             sys.modules, "python_socks.async_", SimpleNamespace()
@@ -847,7 +928,6 @@ class TestDependencyChecks:
         monkeypatch.setitem(
             sys.modules, "python_socks.async_.asyncio", SimpleNamespace()
         )
-        patch_fake_stem(monkeypatch, fake_launch)
         _check_tor_dependencies()
 
     def test_check_dependencies_missing(self, monkeypatch):
@@ -857,53 +937,135 @@ class TestDependencyChecks:
 
 
 class TestLaunchProcess:
-    """Tests for the stem launch wrapper."""
+    """Tests for the async tor subprocess launch wrapper."""
 
-    def test_launch_tor_process_success(self, monkeypatch, tmp_path):
+    def test_format_torrc_adds_stdout_log(self):
+        torrc = _format_torrc(
+            {"SocksPort": "127.0.0.1:19050", "Bridge": ["obfs4 1.2.3.4:443"]}
+        )
+        assert "SocksPort 127.0.0.1:19050\n" in torrc
+        assert "Bridge obfs4 1.2.3.4:443\n" in torrc
+        assert "Log notice stdout\n" in torrc
+
+    def test_format_torrc_preserves_existing_stdout_log(self):
+        config = {"Log": ["notice stdout"], "SocksPort": "127.0.0.1:19050"}
+        torrc = _format_torrc(config)
+        assert torrc.count("Log ") == 1
+        assert config == {
+            "Log": ["notice stdout"],
+            "SocksPort": "127.0.0.1:19050",
+        }
+
+    async def test_launch_tor_process_success(self, monkeypatch, tmp_path):
         captured: dict[str, Any] = {}
-        process = MagicMock()
+        process = FakeAsyncProcess(["Bootstrapped 100% (done)"])
 
-        def fake_launch(**kwargs):
-            captured.update(kwargs)
-            kwargs["init_msg_handler"]("Bootstrapped 100% (done)")
+        async def fake_exec(*args, **kwargs):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
             return process
 
-        patch_fake_stem(monkeypatch, fake_launch)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
         log_lines: list[str] = []
-        result = _launch_tor_process(
+        result = await _launch_tor_process(
             tmp_path / "tor", {"SocksPort": "127.0.0.1:1"}, 5, log_lines
         )
         assert result is process
-        assert captured["tor_cmd"] == str(tmp_path / "tor")
-        assert captured["take_ownership"] is True
+        assert captured["args"] == (
+            str(tmp_path / "tor"),
+            "-f",
+            "-",
+            "__OwningControllerProcess",
+            str(os.getpid()),
+        )
+        if sys.platform != "win32":
+            assert captured["kwargs"]["start_new_session"] is True
+        assert process.stdin.closed is True
+        assert b"SocksPort 127.0.0.1:1\n" in process.stdin.buffer
+        assert b"Log notice stdout\n" in process.stdin.buffer
         assert log_lines == ["Bootstrapped 100% (done)"]
 
-    def test_launch_tor_process_ring_buffer(self, monkeypatch, tmp_path):
-        process = MagicMock()
+    async def test_launch_tor_process_ring_buffer(self, monkeypatch, tmp_path):
+        lines = ["line"] * 250 + ["Bootstrapped 100% (done)"]
+        process = FakeAsyncProcess(lines)
 
-        def fake_launch(**kwargs):
-            for _ in range(250):
-                kwargs["init_msg_handler"]("line")
+        async def fake_exec(*args, **kwargs):
             return process
 
-        patch_fake_stem(monkeypatch, fake_launch)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
         log_lines: list[str] = []
-        _launch_tor_process(
+        await _launch_tor_process(
             tmp_path / "tor", {"SocksPort": "127.0.0.1:1"}, 5, log_lines
         )
         assert len(log_lines) == 200
 
-    def test_launch_tor_process_failure(self, monkeypatch, tmp_path):
-        def fake_launch(**kwargs):
-            kwargs["init_msg_handler"]("connect failed: no route to host")
-            raise RuntimeError("boom")
+    async def test_launch_tor_process_failure(self, monkeypatch, tmp_path):
+        process = FakeAsyncProcess(["connect failed: no route to host"])
+        terminated: list[Any] = []
 
-        patch_fake_stem(monkeypatch, fake_launch)
+        async def fake_exec(*args, **kwargs):
+            return process
+
+        async def fake_terminate(proc, timeout=10.0):
+            terminated.append((proc, timeout))
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr(TorManager, "_terminate_process", fake_terminate)
         with pytest.raises(TorBootstrapError) as excinfo:
-            _launch_tor_process(
+            await _launch_tor_process(
                 tmp_path / "tor", {"SocksPort": "127.0.0.1:1"}, 5, []
             )
         assert "no route" in excinfo.value.reason
+        assert len(terminated) == 1
+        assert terminated[0][0] is process
+
+    async def test_launch_tor_process_timeout(self, monkeypatch, tmp_path):
+        process = FakeAsyncProcess(
+            ["Bootstrapped 10% (conn_done): Connected"], wait_forever=True
+        )
+        terminated: list[Any] = []
+
+        async def fake_exec(*args, **kwargs):
+            return process
+
+        async def fake_terminate(proc, timeout=10.0):
+            terminated.append((proc, timeout))
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr(TorManager, "_terminate_process", fake_terminate)
+        with pytest.raises(TorBootstrapError) as excinfo:
+            await _launch_tor_process(
+                tmp_path / "tor", {"SocksPort": "127.0.0.1:1"}, 0.05, []
+            )
+        assert "stuck at 10%" in excinfo.value.reason
+        assert len(terminated) == 1
+        assert terminated[0][0] is process
+
+    async def test_launch_tor_process_cancelled_terminates_and_reraises(
+        self, monkeypatch, tmp_path
+    ):
+        process = FakeAsyncProcess([], wait_forever=True)
+        terminated: list[Any] = []
+
+        async def fake_exec(*args, **kwargs):
+            return process
+
+        async def fake_terminate(proc, timeout=10.0):
+            terminated.append((proc, timeout))
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr(TorManager, "_terminate_process", fake_terminate)
+        task = asyncio.create_task(
+            _launch_tor_process(
+                tmp_path / "tor", {"SocksPort": "127.0.0.1:1"}, 30, []
+            )
+        )
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert len(terminated) == 1
+        assert terminated[0][0] is process
 
 
 class TestMoatClient:
@@ -1076,7 +1238,7 @@ class TestRunRung:
         async def fake_fetch(transport, timeout=10.0):
             return fetched
 
-        def fake_launch(self, rung, config, socks_port):
+        async def fake_launch(self, rung, config, socks_port):
             captured["rung"] = rung
             captured["config"] = config
             return endpoint
@@ -1112,17 +1274,18 @@ class TestRunRung:
         with pytest.raises(TorUnavailableError):
             await manager._run_rung(rung)
 
-    def test_launch_rung_stores_process(self, monkeypatch, tmp_path):
+    async def test_launch_rung_stores_process(self, monkeypatch, tmp_path):
         manager = TorManager(data_dir=tmp_path)
         manager._binary = tmp_path / "tor"
         process = MagicMock()
+        process.stdout = None
 
-        def fake_launch(binary, config, timeout, log_lines):
+        async def fake_launch(binary, config, timeout, log_lines):
             return process
 
         monkeypatch.setattr("wormhole.tor._launch_tor_process", fake_launch)
         rung = RungDefinition("direct", None, False, 5)
-        endpoint = manager._launch_rung(
+        endpoint = await manager._launch_rung(
             rung, {"SocksPort": "127.0.0.1:1"}, 19050
         )
         assert endpoint == TorEndpoint("direct", "socks5://127.0.0.1:19050")
@@ -1131,10 +1294,14 @@ class TestRunRung:
     async def test_stop_terminates_process(self):
         manager = TorManager()
         process = MagicMock()
-        process.poll.return_value = 0
+        process.returncode = 0
         manager._process = process
+        drain_task = asyncio.create_task(asyncio.sleep(3600))
+        manager._drain_task = drain_task
         await manager.stop()
         assert manager._process is None
+        assert manager._drain_task is None
+        assert drain_task.cancelled()
 
     def test_collect_bridges_merges_file(self, tmp_path):
         bridge_file = tmp_path / "bridges.txt"

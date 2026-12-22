@@ -2,7 +2,7 @@
 type: architecture_guideline
 title: System Architecture Overview
 description: Overview of Wormhole module structure, context propagation, and request flow topologies.
-timestamp: "2026-08-13T11:00:00Z"
+timestamp: "2026-12-22T04:02:00Z"
 ---
 
 # System Architecture Overview
@@ -26,6 +26,7 @@ Wormhole is designed around an asynchronous, non-blocking I/O model using Python
 | [`auth_manager.py`](../../wormhole/auth_manager.py) | Synchronous user management CLI commands (`add`, `modify`, `delete`) with secure file permissions. |
 | [`network_monitor.py`](../../wormhole/network_monitor.py) | Background monitoring task detecting IPv6 interface availability for server auto-restart. |
 | [`logger.py`](../../wormhole/logger.py) | Loguru setup, console/syslog sinks, log throttling and formatters. |
+| [`tor.py`](../../wormhole/tor.py) | Private local tor daemon management via async subprocess, bridge bootstrap ladder, failure classification, and `python-socks` SOCKS5 transport. |
 | [`tools.py`](../../wormhole/tools.py) | Regex helper routines for Host header parsing and Content-Length extraction. |
 
 ## Request Lifecycle Flow

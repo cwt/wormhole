@@ -4,8 +4,8 @@ Wormhole never trusts a pre-existing SOCKS listener on ``9050``/``9150``: it
 spawns its own ``tor`` process on random loopback ports with a private data
 directory, then routes outbound streams through it with ``python-socks``.
 
-The optional dependencies (``stem`` and ``python_socks``) are imported
-lazily so Wormhole keeps working when the ``tor`` extra is not installed.
+The optional dependency (``python_socks``) is imported lazily so Wormhole
+keeps working when the ``tor`` extra is not installed.
 """
 
 from .context import RequestContext
@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -28,6 +29,7 @@ import sys
 MIN_TOR_VERSION: tuple[int, int, int] = (0, 4, 8)
 DEFAULT_BOOTSTRAP_TIMEOUT: int = 90
 SNOWFLAKE_BOOTSTRAP_TIMEOUT: int = 120
+BOOTSTRAP_ABORT_TIMEOUT: float = 3.0
 # SOCKS connect budgets. Onion rendezvous (especially the first descriptor
 # fetch) can exceed tor's default two-minute SocksTimeout, so the daemon is
 # configured with a larger SocksTimeout and onion streams get a longer
@@ -617,18 +619,17 @@ def classify_bootstrap_failure(log_lines: Sequence[str]) -> str:
     return f"bootstrap timed out{progress}"
 
 
-# --- Process launch (stem) ---
+# --- Process launch (async subprocess) ---
 
 
 def _check_tor_dependencies() -> None:
     """Ensure the optional ``tor`` extra is installed.
 
     Raises:
-        TorUnavailableError: If stem or python-socks cannot be imported.
+        TorUnavailableError: If python-socks cannot be imported.
     """
     try:
         import python_socks.async_.asyncio  # noqa: F401
-        import stem.process  # noqa: F401
     except ImportError as e:
         raise TorUnavailableError(
             "Tor support requires the optional dependencies; install them "
@@ -636,38 +637,172 @@ def _check_tor_dependencies() -> None:
         ) from e
 
 
-def _launch_tor_process(
+def _format_torrc(config: dict[str, Any]) -> str:
+    """Serialize a torrc dictionary for ``tor -f -``.
+
+    Ensures stdout logging at ``notice`` level (or more verbose) is enabled so
+    bootstrap progress lines can be parsed without mutating ``config``.
+    """
+    stdout_options = {"debug stdout", "info stdout", "notice stdout"}
+    has_stdout = False
+    lines: list[str] = []
+
+    for key, raw_value in config.items():
+        if isinstance(raw_value, str):
+            values = [raw_value]
+        else:
+            values = [str(item) for item in raw_value]
+        if key.lower() == "log":
+            for value in values:
+                if value.strip().lower() in stdout_options:
+                    has_stdout = True
+                    break
+        for value in values:
+            lines.append(f"{key} {value}")
+
+    if not has_stdout:
+        lines.append("Log notice stdout")
+
+    return "\n".join(lines) + "\n"
+
+
+def _send_terminate(process: asyncio.subprocess.Process) -> bool:
+    """Send SIGTERM to the tor process group (POSIX) or process (Windows)."""
+    if sys.platform != "win32":
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            return True
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        process.terminate()
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def _send_kill(process: asyncio.subprocess.Process) -> bool:
+    """Send SIGKILL to the tor process group (POSIX) or process (Windows)."""
+    if sys.platform != "win32":
+        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        try:
+            os.killpg(process.pid, sigkill)
+            return True
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        process.kill()
+        return True
+    except ProcessLookupError:
+        return False
+
+
+async def _drain_tor_output(stream: asyncio.StreamReader) -> None:
+    """Continuously drain tor stdout after bootstrap to prevent pipe stalls."""
+    try:
+        while True:
+            raw = await stream.readline()
+            if not raw:
+                break
+            message = raw.decode("utf-8", errors="replace").strip()
+            if message:
+                logger.debug(message)
+    except (asyncio.CancelledError, Exception):
+        return
+
+
+async def _launch_tor_process(
     binary: Path,
     config: dict[str, Any],
-    timeout: int,
+    timeout: float,
     log_lines: list[str],
-) -> subprocess.Popen:
-    """Launch tor and wait until it reports 100% bootstrap.
+) -> asyncio.subprocess.Process:
+    """Launch tor asynchronously and wait until it reports 100% bootstrap.
+
+    Running tor via ``asyncio.create_subprocess_exec`` keeps the event loop
+    responsive so ``SIGINT`` (Ctrl-C) and ``SIGTERM`` cancel startup
+    immediately across asyncio, uvloop, and Talyn.
 
     Raises:
         TorBootstrapError: If tor exits or fails to bootstrap in time.
     """
-    import stem.process
-
-    def handle_message(message: str) -> None:
-        log_lines.append(message)
-        if len(log_lines) > LOG_RING_SIZE:
-            del log_lines[:-LOG_RING_SIZE]
-        logger.debug(message)
+    torrc = _format_torrc(config)
+    spawn_kwargs: dict[str, Any] = {
+        "stdin": asyncio.subprocess.PIPE,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.STDOUT,
+    }
+    if sys.platform != "win32":
+        # Give tor (and any pluggable transport children) its own session /
+        # process group so aborting startup can terminate the whole tree.
+        spawn_kwargs["start_new_session"] = True
 
     try:
-        return stem.process.launch_tor_with_config(
-            config=config,
-            tor_cmd=str(binary),
-            take_ownership=True,
-            timeout=timeout,
-            completion_percent=100,
-            init_msg_handler=handle_message,
+        process = await asyncio.create_subprocess_exec(
+            str(binary),
+            "-f",
+            "-",
+            "__OwningControllerProcess",
+            str(os.getpid()),
+            **spawn_kwargs,
         )
-    except Exception as e:
+    except OSError as e:
+        raise TorBootstrapError(f"could not start tor: {e}", log_lines) from e
+
+    try:
+        if process.stdin is not None:
+            try:
+                process.stdin.write(torrc.encode("utf-8"))
+                await process.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                process.stdin.close()
+
+        if process.stdout is None:
+            raise TorBootstrapError("tor stdout stream unavailable", log_lines)
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError("tor bootstrap timed out")
+            raw = await asyncio.wait_for(
+                process.stdout.readline(), timeout=remaining
+            )
+            if not raw:
+                await process.wait()
+                raise TorBootstrapError(
+                    classify_bootstrap_failure(log_lines), log_lines
+                )
+            message = raw.decode("utf-8", errors="replace").strip()
+            if not message:
+                continue
+            log_lines.append(message)
+            if len(log_lines) > LOG_RING_SIZE:
+                del log_lines[:-LOG_RING_SIZE]
+            logger.debug(message)
+            match = BOOTSTRAP_PERCENT_PATTERN.search(message)
+            if match is not None and int(match.group(1)) >= 100:
+                return process
+    except TimeoutError as e:
+        await TorManager._terminate_process(
+            process, timeout=BOOTSTRAP_ABORT_TIMEOUT
+        )
         raise TorBootstrapError(
             classify_bootstrap_failure(log_lines), log_lines
         ) from e
+    except TorBootstrapError:
+        await TorManager._terminate_process(
+            process, timeout=BOOTSTRAP_ABORT_TIMEOUT
+        )
+        raise
+    except BaseException:
+        await TorManager._terminate_process(
+            process, timeout=BOOTSTRAP_ABORT_TIMEOUT
+        )
+        raise
 
 
 def default_data_dir() -> Path:
@@ -801,7 +936,8 @@ class TorManager:
         self.isolate_dest = isolate_dest
         self.verbose = verbose
         self._binary: Path | None = None
-        self._process: subprocess.Popen | None = None
+        self._process: asyncio.subprocess.Process | None = None
+        self._drain_task: asyncio.Task[None] | None = None
         self._endpoint: TorEndpoint | None = None
 
     async def start(self) -> TorEndpoint:
@@ -873,11 +1009,20 @@ class TorManager:
     async def stop(self) -> None:
         """Terminate the owned tor daemon, if any."""
         process = self._process
-        if process is None:
-            return
-        await asyncio.to_thread(self._terminate_process, process)
+        drain_task = self._drain_task
         self._process = None
+        self._drain_task = None
         self._endpoint = None
+        try:
+            if process is not None:
+                await self._terminate_process(process)
+        finally:
+            if drain_task is not None and not drain_task.done():
+                drain_task.cancel()
+                try:
+                    await drain_task
+                except asyncio.CancelledError:
+                    pass
 
     async def has_connectivity(self, timeout: float = 5.0) -> bool:
         """Probe a neutral HTTPS endpoint to distinguish no internet from
@@ -929,26 +1074,28 @@ class TorManager:
             control_port=ports[1],
             isolate_dest=self.isolate_dest,
         )
-        # Run the launch on the event loop thread: stem's bootstrap timeout
-        # only works in the main thread (it relies on signal.alarm) and would
-        # otherwise be rejected or silently ignored. This blocks only during
-        # startup, before the proxy begins accepting connections.
-        return self._launch_rung(rung, config, ports[0])
+        # Bootstrap runs asynchronously so SIGINT (Ctrl-C) and SIGTERM cancel
+        # immediately while keeping uvloop, winloop, and Talyn supported.
+        return await self._launch_rung(rung, config, ports[0])
 
-    def _launch_rung(
+    async def _launch_rung(
         self,
         rung: RungDefinition,
         config: dict[str, Any],
         socks_port: int,
     ) -> TorEndpoint:
-        """Launch tor for one rung; runs in a worker thread."""
+        """Launch tor asynchronously for one rung."""
         if self._binary is None:
             raise TorUnavailableError("tor binary has not been resolved")
         log_lines: list[str] = []
-        process = _launch_tor_process(
+        process = await _launch_tor_process(
             self._binary, config, rung.timeout, log_lines
         )
         self._process = process
+        if process.stdout is not None:
+            self._drain_task = asyncio.create_task(
+                _drain_tor_output(process.stdout)
+            )
         endpoint = TorEndpoint(
             rung=rung.name,
             socks_url=f"socks5://127.0.0.1:{socks_port}",
@@ -957,13 +1104,20 @@ class TorManager:
         return endpoint
 
     @staticmethod
-    def _terminate_process(process: subprocess.Popen) -> None:
-        """Terminate a tor process, escalating to SIGKILL after 10s."""
-        if process.poll() is not None:
+    async def _terminate_process(
+        process: asyncio.subprocess.Process,
+        timeout: float = 10.0,
+    ) -> None:
+        """Terminate a tor process tree, escalating to SIGKILL on timeout."""
+        if process.returncode is not None:
             return
-        process.terminate()
+        if not _send_terminate(process):
+            return
         try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
+            await asyncio.wait_for(process.wait(), timeout=timeout)
+        except TimeoutError:
+            if _send_kill(process):
+                await process.wait()
+        except BaseException:
+            _send_kill(process)
+            raise

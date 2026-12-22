@@ -56,7 +56,7 @@ import signal
 def select_event_loop():
     """Select the best available asyncio event loop implementation.
 
-    Linux on x86_64/aarch64/riscv64 with CPython 3.13/3.14 prefers Talyn
+    Linux on x86_64/aarch64/riscv64 with CPython 3.13/3.14/3.15 prefers Talyn
     (https://github.com/cwt/talyn), which performs its own runtime safety
     checks; on any failure it falls back to uvloop.
     Windows uses Winloop (the Windows port of uvloop) without the extra guards.
@@ -69,7 +69,7 @@ def select_event_loop():
     if (
         sys.platform == "linux"
         and platform.machine() in ("x86_64", "aarch64", "riscv64")
-        and sys.version_info[:2] in ((3, 13), (3, 14))
+        and sys.version_info[:2] in ((3, 13), (3, 14), (3, 15))
     ):
         try:
             import talyn
@@ -151,10 +151,59 @@ async def main_async(args: Namespace) -> None:
             isolate_dest=args.tor_isolate_dest,
             verbose=args.verbose,
         )
-        endpoint = await tor_manager.start()
-        set_active_endpoint(endpoint)
 
     try:
+        if tor_manager is not None:
+            loop = asyncio.get_running_loop()
+            current_task = asyncio.current_task()
+            sigterm_received = False
+            prev_sigterm_handler = None
+
+            def _startup_sigterm_handler(signum, frame) -> None:
+                """Cancel startup on SIGTERM without blocking SIGTERM in pthread_sigmask.
+
+                Using signal.signal() instead of loop.add_signal_handler()
+                keeps SIGTERM unblocked when spawning tor under signalfd-based
+                loops (such as Talyn), so tor does not inherit a blocked
+                SIGTERM mask and responds immediately to graceful shutdown.
+                """
+                nonlocal sigterm_received
+                sigterm_received = True
+                if current_task is not None and not current_task.done():
+                    try:
+                        loop.call_soon_threadsafe(current_task.cancel)
+                    except RuntimeError:
+                        pass
+
+            try:
+                prev_sigterm_handler = signal.signal(
+                    signal.SIGTERM, _startup_sigterm_handler
+                )
+            except (ValueError, OSError):
+                prev_sigterm_handler = None
+
+            try:
+                endpoint = await tor_manager.start()
+            except asyncio.CancelledError:
+                if sigterm_received:
+                    logger.info(
+                        flm(
+                            "Shutdown signal received during Tor startup, exiting...",
+                            ident={"id": "000000", "client": args.host},
+                            verbose=args.verbose,
+                        )
+                    )
+                    return
+                raise
+            finally:
+                if prev_sigterm_handler is not None:
+                    try:
+                        signal.signal(signal.SIGTERM, prev_sigterm_handler)
+                    except (ValueError, OSError):
+                        pass
+
+            set_active_endpoint(endpoint)
+
         # Use a loop instead of recursion to avoid stack overflow on repeated restarts
         while True:
             should_restart = await _run_server_once(args)

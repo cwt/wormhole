@@ -2,7 +2,7 @@
 type: architecture_guideline
 title: Request Handling Pipeline
 description: Technical specification of CONNECT HTTPS tunneling, HTTP upgrading, and stream relaying.
-timestamp: "2026-08-13T11:00:00Z"
+timestamp: "2026-12-22T04:02:00Z"
 ---
 
 # Request Handling Pipeline
@@ -33,4 +33,4 @@ For standard HTTP methods (`GET`, `POST`, `PUT`, `DELETE`, etc.):
 
 ## 3. Stream Relaying (`relay_stream`)
 
-The core streaming loop reads chunks of 4096 bytes and writes directly to destination stream writers with `drain()` calls to enforce backpressure.
+The core streaming loop reads chunks of 64 KB (`STREAM_CHUNK_SIZE`) with a 256 KB stream reader buffer limit (`limit=262144`) and writes directly to destination stream writers with `drain()` calls to enforce backpressure.

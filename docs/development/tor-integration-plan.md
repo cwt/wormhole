@@ -2,14 +2,14 @@
 type: implementation_plan
 title: Tor Integration Implementation Plan
 description: Lean, no-download `--tor` support for Wormhole using a user-installed tor binary, a private daemon lifecycle, a bridge bootstrap ladder, python-socks transport, and a Quay.io Tor image variant.
-timestamp: "2026-09-22T00:00:00Z"
+timestamp: "2026-12-22T04:02:00Z"
 ---
 
 # Tor Integration Implementation Plan
 
 [⬅️ Back to Development Index](index.md)
 
-**Status:** Implemented in v3.6.0 — the gated integration test/CI job and the Quay.io `tor` image trigger remain.
+**Status:** Implemented in v3.6.0 and hardened in v3.7.0 (replaced `stem` with native async `asyncio.create_subprocess_exec`, making Tor initialization immediately Ctrl-C/`SIGTERM` interruptible, and added the `security-safeguards.md` cross-reference) — the gated integration test/CI job and the Quay.io `tor` image trigger remain.
 
 Wormhole will gain an optional `--tor` mode that routes all outbound proxy traffic through the Tor network. The design deliberately avoids shipping or downloading binaries, never trusts pre-existing local SOCKS listeners, and degrades through a bounded bridge ladder on censored networks.
 
@@ -41,7 +41,7 @@ Wormhole will gain an optional `--tor` mode that routes all outbound proxy traff
 |---|---|
 | User-installed `tor` only (`--tor-binary` / `PATH`), no downloads | Removes supply-chain risk of fetching binaries; the OS package manager remains the trust channel. |
 | Spawn a private daemon on random loopback ports | A listener on `9050` has unknown provenance; a private daemon isolates `DataDirectory`, ports, and lifetime. |
-| `stem` for process control, `python-socks` for transport | `stem` is pure Python and handles bootstrap detection + owning-process shutdown; `python-socks` connects raw streams and accepts an explicit timeout (aiohttp-socks' `open_connection` is deprecated and caps connects at 60 s, breaking onion rendezvous). |
+| Async subprocess (`asyncio.create_subprocess_exec`) for process control, `python-socks` for transport | Originally shipped with `stem` in v3.6.0; replaced in v3.7.0 because `stem` blocks the event-loop thread synchronously and relies on `signal.alarm`, preventing Ctrl-C/`SIGTERM` interruption during bootstrap (especially under `signalfd`-based loops like Talyn). `python-socks` connects raw streams and accepts an explicit timeout (aiohttp-socks' `open_connection` is deprecated and caps connects at 60 s, breaking onion rendezvous). |
 | Bridge pool handed to tor, not selected by Wormhole | Tor pins a primary guard and fails over on its own; per-launch random selection weakens guard stability. |
 | Re-fetch bridges only on failure, bounded (max 3 batches) | Burned bridges stay burned; rotation is a connectivity-over-stability tradeoff and must be rare. |
 | No hardcoded public bridge lists | Published bridges are blocked within days; BridgeDB exists so bridges stay unenumerable. |
@@ -101,7 +101,7 @@ Default data dir: `$XDG_DATA_HOME/wormhole/tor` (Linux), `~/Library/Application 
 
 | File | Change |
 |---|---|
-| `wormhole/tor.py` (new) | `TorManager` singleton, `TorConfig` dataclass, binary discovery + version check, free-port allocation, per-rung config builder, `stem` launch wrapper, PT discovery, Moat client, failure classifier, shutdown. |
+| `wormhole/tor.py` (new) | `TorManager` singleton, binary discovery + version check, free-port allocation, per-rung config builder, async subprocess launch wrapper, PT discovery, Moat client, failure classifier, shutdown. |
 | `wormhole/proxy.py` | New argument group; start manager during `main_async()`; abort with report on failure; terminate daemon on shutdown/restart. |
 | `wormhole/handler.py` | Tor-aware connect path: bypass `resolve_target()` local DNS, pass hostname to SOCKS5 (remote DNS, `.onion`-ready), skip the private-IP SSRF check, keep ad-block/allowlist domain checks. |
 | `pyproject.toml` | New optional `tor` extra. |
@@ -129,16 +129,12 @@ graph TD
 
 ```toml
 [project.optional-dependencies]
-tor = ["python-socks[asyncio]", "stem"]
-
-[tool.poetry.dependencies]
-python-socks = { version = ">=3.1,<4.0", extras = ["asyncio"], optional = true }
-stem = { version = ">=1.8,<2.0", optional = true }
+tor = [
+    "python-socks[asyncio]>=3.1,<4.0",
+]
 ```
 
-Because `dependencies` are dynamic (Poetry-generated), verify whether a `[tool.poetry.extras]` mapping is also required when implementing.
-
-Import policy: `proxy.py` and `tor.py` must import `python_socks` / `stem` lazily so Wormhole runs unchanged without the extra installed.
+Import policy: `proxy.py` and `tor.py` must import `python_socks` lazily so Wormhole runs unchanged without the extra installed. (The `stem` dependency from v3.6.0 was removed in v3.7.0.)
 
 ---
 
@@ -163,11 +159,11 @@ Import policy: `proxy.py` and `tor.py` must import `python_socks` / `stem` lazil
 1. Discover the binary (`--tor-binary` → `PATH`) and parse `tor --version`; enforce a minimum version (proposed floor: `0.4.8`, revisit for webtunnel/snowflake behavior).
 2. Allocate two free ports via `bind(("127.0.0.1", 0))`; retry a rung once if tor reports the port as taken (small TOCTOU race).
 3. Create the data directory with restrictive permissions (`0700` on POSIX; note Windows ACL handling as an open question).
-4. Launch with `stem.process.launch_tor_with_config(...)` on the event-loop thread using `take_ownership=True` (sets `__OwningControllerProcess`), `timeout=--tor-timeout`, `completion_percent=100`, and an `init_msg_handler` that forwards to loguru and keeps a ring buffer of the last ~200 lines.
-5. On success return `TorEndpoint(socks_url, process, rung)`; on failure raise `TorBootstrapError(reason, captured_logs)` for the classifier.
-6. On shutdown: `terminate()` → bounded wait → `kill()`; owning-process semantics guarantee tor exits even on `kill -9` of Wormhole.
+4. Launch `tor -f - __OwningControllerProcess <pid>` asynchronously via `asyncio.create_subprocess_exec` (`start_new_session=True` on POSIX), feeding torrc over `stdin` and reading `stdout`/`stderr` line by line with `asyncio.wait_for(..., timeout=remaining)`, forwarding lines to loguru and keeping a ring buffer of the last ~200 lines. (Replaced v3.6.0's synchronous `stem.process.launch_tor_with_config(...)` in v3.7.0.)
+5. On success spawn a background stdout drain task and return `TorEndpoint(rung, socks_url)`; on failure raise `TorBootstrapError(reason, captured_logs)` for the classifier.
+6. On shutdown or abort: send `SIGTERM` to the process group on POSIX (or `process.terminate()` on Windows) → bounded wait → escalate to `SIGKILL` / `kill()`; owning-process semantics guarantee tor exits even on `kill -9` of Wormhole.
 
-`stem` is synchronous and its bootstrap timeout relies on `signal.alarm`, which only works on the main thread, so the launch blocks the event loop during startup — before the proxy starts accepting connections — which keeps `uvloop`, `winloop`, and Talyn supported.
+Running bootstrap asynchronously keeps the event loop responsive so `SIGINT` (Ctrl-C) and `SIGTERM` cancel startup immediately across `uvloop`, `winloop`, and Talyn. During startup, `proxy.py` installs `SIGTERM` via `signal.signal()` (not `loop.add_signal_handler()`) so `tor` does not inherit a blocked `SIGTERM` mask under `signalfd`-based loops such as Talyn.
 
 ---
 
@@ -303,7 +299,7 @@ Because everything is musl-built, no glibc compatibility layer is involved; the 
 
 ### M1 — Plumbing & direct mode
 
-- [x] `wormhole/tor.py`: binary discovery, version check, port allocation, `stem` launch, shutdown.
+- [x] `wormhole/tor.py`: binary discovery, version check, port allocation, `stem` launch (superseded in v3.7.0 by async `asyncio.create_subprocess_exec`), shutdown.
 - [x] CLI: `--tor`, `--tor-binary`, `--tor-timeout`, `--tor-data-dir`.
 - [x] `handler.py`: Tor-aware connect path (remote DNS, SSRF bypass, `.onion`-ready hostname passthrough).
 - [x] `pyproject.toml`: `tor` extra with lazy imports.
@@ -314,7 +310,7 @@ Because everything is musl-built, no glibc compatibility layer is involved; the 
 - [x] PT discovery and obfs4 / snowflake / webtunnel rung configs.
 - [x] Moat client with bounded re-fetch.
 - [x] Failure classifier, connectivity pre-check, final report, progress logging.
-- [x] Unit tests for rung configs, classifier, and ladder transitions (mocked `stem`).
+- [x] Unit tests for rung configs, classifier, and ladder transitions (mocked `stem` in v3.6.0; async subprocess fakes in v3.7.0).
 - **Exit criteria:** ✅ simulated direct failure (mocked) proceeds to obfs4; all rungs failing yields the blocked-network report; `--tor-no-bridges` skips the ladder.
 
 ### M3 — Hardening, packaging & docs
@@ -322,7 +318,7 @@ Because everything is musl-built, no glibc compatibility layer is involved; the 
 - [x] Data-dir permissions tests, ring-buffer diagnostics, Windows path handling.
 - [ ] `Dockerfile.tor` verified through its own Quay.io trigger (image boots, `--tor` finds `/usr/bin/tor`, `lyrebird`, and `snowflake-client`).
 - [x] `docs/user-guide/tor.md`, linked from the user-guide index.
-- [ ] Security-safeguards cross-reference in `docs/architecture/security-safeguards.md`.
+- [x] Security-safeguards cross-reference in `docs/architecture/security-safeguards.md`.
 - [ ] Integration test (`TOR_INTEGRATION=1`, skipped when tor is absent) fetching through a spawned daemon; CI job installing `tor` plus a PT on Ubuntu.
 - **Exit criteria:** ✅ docs linked from the user-guide index; tor image published under `tor` / `${tag}-tor` and never `latest` (pending); integration test green (pending).
 
@@ -351,7 +347,7 @@ Because everything is musl-built, no glibc compatibility layer is involved; the 
 
 ## 13. Open Questions & Risks
 
-- `stem` bootstrap-in-thread vs. stdlib `Popen` + log parsing; validate under Talyn/uvloop.
+- ✅ Resolved in v3.7.0: replaced `stem` bootstrap-in-thread with native async `asyncio.create_subprocess_exec` + log parsing; validated instant Ctrl-C/`SIGTERM` cancellation under Talyn, uvloop, and asyncio.
 - Moat API stability, rate limits, and current endpoint names.
 - Windows: tor path discovery (Tor Browser / Expert Bundle), data-dir ACLs, PT execution.
 - Snowflake viability behind UDP-blocking firewalls; timeout tuning.

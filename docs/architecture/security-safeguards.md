@@ -2,7 +2,7 @@
 type: architecture_guideline
 title: Security & Safeguards Specification
 description: Technical specification of anti-SSRF protections, domain evaluation priorities, and Digest SHA-256 security.
-timestamp: "2026-08-13T11:00:00Z"
+timestamp: "2026-12-22T04:02:00Z"
 ---
 
 # Security & Safeguards Specification
@@ -19,6 +19,10 @@ By default, Wormhole blocks requests attempting to target internal, private, loo
 - IPv6 Private Ranges: `::1/128`, `fc00::/7`, `fe80::/10`
 
 If host resolution returns only private IP addresses, the request is rejected with `HTTP/1.1 403 Forbidden` unless the `--allow-private` CLI flag is explicitly enabled.
+
+### Tor Mode Exception (`--tor`)
+
+When `--tor` is active, local DNS resolution and the private/reserved IP check are bypassed because hostnames are forwarded untouched to the private local tor daemon and resolved at the Tor exit. Tor exit policies reject RFC1918/loopback destinations by default, bounding SSRF exposure, and ad-block/allowlist domain filtering still applies. Passing `--allow-private` with `--tor` logs a warning and has no effect. See [Tor Support](../user-guide/tor.md) for details.
 
 ## Domain Evaluation Precedence (`is_ad_domain`)
 

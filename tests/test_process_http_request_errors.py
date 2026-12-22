@@ -62,7 +62,7 @@ class TestProcessHttpRequestErrors:
         method = "GET"
         uri = "/test"
         version = "HTTP/1.1"
-        headers = []  # No Host header
+        headers: list[str] = []  # No Host header
         payload = b""
 
         await process_http_request(
@@ -90,7 +90,7 @@ class TestProcessHttpRequestErrors:
         method = "GET"
         uri = "http://example.com/test"
         version = "HTTP/1.1"
-        headers = []  # No Host header, so it tries to parse from URI
+        headers: list[str] = []  # No Host header, so it tries to parse from URI
         payload = b""
 
         # Mock _resolve_and_validate_host to return valid IPs
